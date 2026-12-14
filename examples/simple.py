@@ -40,7 +40,7 @@ if __name__ == "__main__":
     plt.show()
 
     deconvolved_traces = DeconvolutionFilter.apply_deconvolution(traces, x_min, x_max, nx, y_min, y_max, ny,
-                                                                 max_iter=100)
+                                                                 times=times, dx=dx, dy=dy, max_iter=100)
 
     plt.imshow(np.sum(deconvolved_traces ** 2, axis=2), cmap='gray')
     plt.title("Deconvolved scan (summed pulse energy)")
@@ -50,7 +50,8 @@ if __name__ == "__main__":
     plt.show()
 
     raw_pulse = traces[nx // 2, ny // 2, :]
-    deconvolved_trace = DeconvolutionFilter.apply_single_pulse_deconvolution(raw_pulse, max_iter=100)
+    deconvolved_trace = DeconvolutionFilter.apply_single_pulse_deconvolution(raw_pulse, times=times,
+                                                                                 dx=dx, dy=dy, max_iter=100)
 
     plt.plot(times, raw_pulse)
     plt.plot(times, deconvolved_trace)
