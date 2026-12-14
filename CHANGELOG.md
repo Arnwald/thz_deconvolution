@@ -2,7 +2,7 @@
 
 All notable changes to the `thz-deconvolution` project will be documented in this file.
 
-# 2.0.0 - Unreleased
+# 2.0.0 - 14.12.2026
 
 **Breaking change**, matching the new PSF Tool in [thz-image-explorer](https://github.com/unibe-icelab/thz-image-explorer):
 
@@ -59,7 +59,7 @@ All notable changes to the `thz-deconvolution` project will be documented in thi
 * The `Deconvolution` constructor and `apply_deconvolution`/`apply_single_pulse_deconvolution` keep the same
   call shape as 1.x (same positional/keyword arguments), aside from the additions above.
 
-# Unreleased 1.1.X - X.X.2025
+# 1.1.1 - 14.09.2026
 
 * Documented the Git LFS requirement for fetching example data (`psf_data/`, `sample_data/`) in the README
 * Fixed README usage examples referencing the non-existent `apply_deconvolution_single_trace` method (now `apply_single_pulse_deconvolution`) and a wrong `.thz` extension for the PSF file example (now `.npz`)
