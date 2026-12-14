@@ -93,11 +93,16 @@ DeconvolutionFilter = Deconvolution(
 
 ### Deconvolution Example
 
-Then deconvole the scan ($n_x \times n_y \times n_t$ data):
+Then deconvole the scan ($n_x \times n_y \times n_t$ data, axis 0 along x):
 
 ```python
-deconvolved_traces = DeconvolutionFilter.apply_deconvolution(scan, x_min, x_max, nx, y_min, y_max, ny, max_iter=100)
+deconvolved_traces = DeconvolutionFilter.apply_deconvolution(scan, x_min, x_max, nx, y_min, y_max, ny,
+                                                             times=times, dx=dx, dy=dy, max_iter=100)
 ```
+
+Pass the scan's pixel pitch as `dx`/`dy` (in a `.thzimg` file: the `dx [mm]`/`dy [mm]` metadata), as
+thz-image-explorer does. Without them it is taken as `(x_max - x_min) / (nx - 1)`, which is off when `x_max` is
+not the last pixel's position — in `.thzimg` metadata it lies one pitch past it.
 
 or deconvole a single waveform:
 

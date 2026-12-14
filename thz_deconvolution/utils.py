@@ -3,7 +3,8 @@ from scipy.signal import convolve
 from skimage import restoration
 from scipy.fft import rfft, rfftfreq
 from tqdm import tqdm
-from scipy.signal import firwin, kaiser_atten, kaiser_beta
+from scipy.signal import kaiser_atten, kaiser_beta
+from scipy.special import i0
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from scipy import signal
 import multiprocess as mp
@@ -76,17 +77,18 @@ def richardson_lucy(d, psf, num_iter):
 # from skimage import restoration
 # deconvolved = restoration.richardson_lucy(image, PSF, num_iter=100)
 def richardson_lucy_unclipped(d, psf, num_iter):
-    # Padding the data to avoid edge effects
-    pad = int(psf.shape[0] / 2)
-    d = np.pad(d, pad, 'reflect') if pad > 0 else d
-    psf = psf / np.sum(psf)
+    # Reflect-pad each axis by half the PSF's size along it, as
+    # thz-image-explorer does (the PSF need not be square).
+    pad_0, pad_1 = psf.shape[0] // 2, psf.shape[1] // 2
+    rows, cols = d.shape
+    d = np.pad(d, ((pad_0, pad_0), (pad_1, pad_1)), 'reflect')
+    psf = psf / np.sum(psf)  # no effect on the result, kept for numerical range
     psf_T = np.flip(psf)  # Flipped PSF
     u = d.copy()  # Initial guess
     eps = 1e-12  # Regularization parameter to avoid division by zero
     for _ in range(num_iter):
         u = np.multiply(u, convolve(d / (convolve(u, psf, mode='same') + eps), psf_T, mode='same'))
-    # `-pad` would wrap to an empty slice when pad == 0, so slice explicitly.
-    return u[pad:u.shape[0] - pad, pad:u.shape[1] - pad] if pad > 0 else u
+    return u[pad_0:pad_0 + rows, pad_1:pad_1 + cols]
 
 
 # Blackman window
@@ -259,22 +261,52 @@ def extract_substring(text, start_str, end_str):
         return None
 
 
-# Kaiser windowed FIR filter
+# Kaiser-windowed FIR filters, designed the way thz-image-explorer designs them
+# (`firwin_kaiser_*` in src/psf_tool/filters.rs and src/filters/deconvolution.rs):
+# a windowed-sinc lowpass normalized to unit DC gain, a highpass by spectral
+# inversion of it, and a bandpass as the difference of two highpasses. This is
+# not scipy's `firwin(scale=False)`, whose bands are not normalized: its
+# lowpass leaks below unit gain at DC and its lowest bandpass passes DC.
+def _kaiser_window(ntaps, beta):
+    n = np.arange(ntaps)
+    window = i0(beta * np.sqrt(1.0 - (2.0 * n / (ntaps - 1) - 1.0) ** 2)) / i0(beta)
+    window[0] = window[-1] = 0.0  # both end taps are zero on the Rust side
+    return window
+
+
+def _firwin_kaiser_lowpass(ntaps, cutoff, beta, fs):
+    odd = ntaps - 1 if ntaps % 2 == 0 else ntaps
+    mid = (odd - 1) / 2.0
+    x = 2.0 * np.pi * (cutoff / fs) * (np.arange(odd) - mid)
+    sinc = np.ones(odd)
+    nonzero = x != 0.0
+    sinc[nonzero] = np.sin(x[nonzero]) / x[nonzero]
+    taps = sinc * _kaiser_window(odd, beta)
+    total = np.sum(taps)
+    if total != 0.0:
+        taps = taps / total
+    return np.append(taps, 0.0) if ntaps % 2 == 0 else taps
+
+
+def _firwin_kaiser_highpass(ntaps, cutoff, beta, fs):
+    odd = ntaps - 1 if ntaps % 2 == 0 else ntaps
+    taps = -_firwin_kaiser_lowpass(odd, cutoff, beta, fs)
+    taps[(odd - 1) // 2] += 1.0
+    return np.append(taps, 0.0) if ntaps % 2 == 0 else taps
+
+
 def bandpass_kaiser(ntaps, lowcut, highcut, fs, width):
+    """Kaiser FIR filter: a lowpass if `lowcut <= 0`, a highpass if
+    `highcut >= fs / 2`, a bandpass otherwise. `width` is the transition width
+    (same unit as `fs`)."""
     atten = kaiser_atten(ntaps, width / (0.5 * fs))
     beta = kaiser_beta(atten)
     if lowcut <= 0.0:
-        cutoffs = highcut
-        pass_zero = 'lowpass'
-    elif highcut >= 0.5 * fs:
-        cutoffs = lowcut
-        pass_zero = 'highpass'
-    else:
-        cutoffs = [lowcut, highcut]
-        pass_zero = 'bandpass'
-    taps = firwin(ntaps, cutoffs, fs=fs, pass_zero=pass_zero,
-                  window=('kaiser', beta), scale=False)
-    return taps
+        return _firwin_kaiser_lowpass(ntaps, highcut, beta, fs)
+    if highcut >= 0.5 * fs:
+        return _firwin_kaiser_highpass(ntaps, lowcut, beta, fs)
+    return (_firwin_kaiser_highpass(ntaps, lowcut, beta, fs)
+            - _firwin_kaiser_highpass(ntaps, highcut, beta, fs))
 
 
 # Zero padding a signal left or right

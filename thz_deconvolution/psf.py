@@ -30,6 +30,9 @@ def create_psf_2d(psf_x, psf_y, x, y, dx, dy):
 
     dx/dy are the *output* grid step (e.g. the scanned image's pixel pitch),
     independent of the input arrays' own sampling.
+
+    The PSF is indexed `[x, y]`, like a scan of shape `(nx, ny, n_time)` and
+    like thz-image-explorer's `create_psf_2d`: axis 0 follows `psf_x`.
     """
     x = np.array(x, dtype=np.float64)
     y = np.array(y, dtype=np.float64)
@@ -63,7 +66,7 @@ def create_psf_2d(psf_x, psf_y, x, y, dx, dy):
 
     xx = np.arange(-x_max, x_max + dx, dx)
     yy = np.arange(-y_max, y_max + dy, dy)
-    X, Y = np.meshgrid(xx, yy)
+    X, Y = np.meshgrid(xx, yy, indexing="ij")
 
     psfx = interpolate.interp1d(x, psf_x, kind='slinear', fill_value='extrapolate')
     psfy = interpolate.interp1d(y, psf_y, kind='slinear', fill_value='extrapolate')

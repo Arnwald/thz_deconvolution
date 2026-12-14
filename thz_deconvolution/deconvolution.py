@@ -1,6 +1,7 @@
 import hashlib
 import pickle
 import tempfile
+import warnings
 from pathlib import Path
 from typing import Optional
 
@@ -15,6 +16,21 @@ from .psf import PSF, create_psf_2d, gaussian
 from .utils import bandpass_kaiser, range_max_min, richardson_lucy_unclipped
 
 __all__ = ["Deconvolution"]
+
+# thz-image-explorer leaves scans smaller than this untouched.
+_MIN_IMAGE_SIZE = 16
+# Part of every cache key, so results computed by an earlier version of the
+# algorithm are not served again.
+_CACHE_VERSION = 2
+
+
+def _gains(deconvolved, filtered):
+    """sqrt(deconvolved / filtered) per pixel. Where a pixel's filtered energy
+    is exactly zero its traces are zero too, so its gain is set to 0 (the Rust
+    side divides 0 by 0 there and gets NaN)."""
+    gains = np.zeros_like(filtered, dtype=np.float64)
+    np.divide(deconvolved, filtered, out=gains, where=filtered > 0)
+    return np.sqrt(gains)
 
 
 def _build_runtime_filter_bank(times, n_filters, start_freq, end_freq, win_width):
@@ -192,8 +208,23 @@ class Deconvolution:
         )
 
     def apply_deconvolution(self, scan, x_min, x_max, nx, y_min, y_max, ny, times=None, max_iter=500,
-                             n_filters=25, start_freq=0.1, end_freq=10.0, win_width=0.5):
+                             n_filters=25, start_freq=0.1, end_freq=10.0, win_width=0.5, dx=None, dy=None):
+        """Deconvolve a scan of shape `(nx, ny, n_time)` (axis 0 is x).
+
+        The pixel pitch is `dx`/`dy` when given (e.g. the `.thzimg` metadata's
+        `dx [mm]`/`dy [mm]`, which is what thz-image-explorer uses), otherwise
+        `(x_max - x_min) / (nx - 1)` and likewise for y. Pass them whenever
+        `x_max` is not the last pixel's position: in `.thzimg` metadata it is
+        one pitch past it.
+
+        Like thz-image-explorer, a scan smaller than 16 x 16 pixels, or one
+        too small for the widest PSF, is returned unchanged with a warning.
+        """
         times = self._resolve_times(times)
+        if dx is None:
+            dx = (x_max - x_min) / (nx - 1) if nx > 1 else (x_max - x_min)
+        if dy is None:
+            dy = (y_max - y_min) / (ny - 1) if ny > 1 else (y_max - y_min)
         scan_hash = hashlib.md5(scan.tobytes()).hexdigest()
 
         scan_params = {
@@ -201,8 +232,10 @@ class Deconvolution:
             'scan_shape': scan.shape,
             'x_min': x_min, 'x_max': x_max, 'nx': nx,
             'y_min': y_min, 'y_max': y_max, 'ny': ny,
+            'dx': dx, 'dy': dy,
             'max_iter': max_iter,
             'n_filters': n_filters, 'start_freq': start_freq, 'end_freq': end_freq, 'win_width': win_width,
+            'version': _CACHE_VERSION,
         }
         config_hash = self._create_config_hash(scan_params)
 
@@ -214,15 +247,23 @@ class Deconvolution:
         filter_coeffs, center_freqs, _fs = _build_runtime_filter_bank(
             times, n_filters, start_freq, end_freq, win_width)
 
-        dx = (x_max - x_min) / (nx - 1) if nx > 1 else (x_max - x_min)
-        dy = (y_max - y_min) / (ny - 1) if ny > 1 else (y_max - y_min)
-
         wx_values = self.psf.wx_fit.evaluate(center_freqs)
         wy_values = self.psf.wy_fit.evaluate(center_freqs)
         w_min = min(np.min(wx_values), np.min(wy_values))
         w_max = max(np.max(wx_values), np.max(wy_values))
 
         img_nx, img_ny, _ = scan.shape
+        if img_nx < _MIN_IMAGE_SIZE or img_ny < _MIN_IMAGE_SIZE:
+            warnings.warn(f"Scan of {img_nx} x {img_ny} pixels is too small to deconvolve "
+                          f"(minimum {_MIN_IMAGE_SIZE} x {_MIN_IMAGE_SIZE}); returned unchanged.")
+            return np.array(scan, dtype=np.float64)
+        widest_x = max(int(np.ceil(np.max(wx_values) / dx)) * 2 + 1, 3)
+        widest_y = max(int(np.ceil(np.max(wy_values) / dy)) * 2 + 1, 3)
+        if widest_x >= img_nx or widest_y >= img_ny:
+            warnings.warn(f"The widest PSF ({widest_x} x {widest_y} pixels) does not fit in the "
+                          f"{img_nx} x {img_ny} scan; returned unchanged.")
+            return np.array(scan, dtype=np.float64)
+
         max_allowed_x = (img_nx - 2) * dx / 2.0
         max_allowed_y = (img_ny - 2) * dy / 2.0
 
@@ -256,7 +297,7 @@ class Deconvolution:
             traces_filtered = np.array([signal.convolve(trace, filter_coeffs[nf], mode='same')
                                          for trace in flat_scan]).reshape(scan.shape)
 
-            image_filtered = np.sum(traces_filtered ** 2, axis=2) + 1.0  # Avoid division by zero
+            image_filtered = np.sum(traces_filtered ** 2, axis=2)
 
             n_iter = (max_iter if w_max == w_min
                       else int((wx - w_min) / (w_max - w_min) * (max_iter - 1) + 1))
@@ -264,8 +305,7 @@ class Deconvolution:
             deconvolved_image = richardson_lucy_unclipped(image_filtered, psf_2d, num_iter=n_iter)
             deconvolved_image = np.maximum(deconvolved_image, 0.0)
 
-            deconvolution_gains = np.sqrt(deconvolved_image / image_filtered)
-            traces_filtered *= deconvolution_gains[:, :, None]
+            traces_filtered *= _gains(deconvolved_image, image_filtered)[:, :, None]
             deconvolved += traces_filtered
 
         self._save_cached_result(config_hash, deconvolved)
@@ -312,7 +352,7 @@ class Deconvolution:
             image_size = max(len(x), len(y))
             pulse_image = np.zeros((image_size, image_size))
             center = image_size // 2
-            pulse_image[center, center] = np.sum(pulse_filtered ** 2) + 1.0
+            pulse_image[center, center] = np.sum(pulse_filtered ** 2)
 
             n_iter = (max_iter if w_max == w_min
                       else int((wx - w_min) / (w_max - w_min) * (max_iter - 1) + 1))
@@ -320,7 +360,7 @@ class Deconvolution:
             deconvolved_image = richardson_lucy_unclipped(pulse_image, psf_2d, num_iter=n_iter)
             deconvolved_image = np.maximum(deconvolved_image, 0.0)
 
-            gain = np.sqrt(deconvolved_image[center, center] / pulse_image[center, center])
+            gain = _gains(deconvolved_image, pulse_image)[center, center]
             deconvolved_pulse += pulse_filtered * gain
 
         return deconvolved_pulse
