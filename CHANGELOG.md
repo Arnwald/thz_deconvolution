@@ -41,6 +41,13 @@ All notable changes to the `thz-deconvolution` project will be documented in thi
   * No `+ 1.0` is added to the filtered image any more; a pixel with zero filtered energy gets a zero gain.
   * Scans under 16 x 16 pixels, or too small for the widest PSF, are returned unchanged with a warning, as the GUI
     tool does.
+  * The 2D PSF spans ±floor(range) mm at the scan's pitch, centred on its middle pixel, at any pitch. The grid was
+    `np.arange(-r, r + dx, dx)`, which is off-centre when the range is not a multiple of the pitch (e.g. a 0.504 mm
+    pitch). The GUI tool had the opposite bug (±floor(range) pixels, so half the PSF at 0.5 mm and a quarter at
+    0.25 mm) and also correlated, instead of convolving, PSFs of up to 256 pixels; both are fixed there in the same
+    way, with three more of its bugs (a band dropped for some image sizes, x and y swapped in the PSF-size limits of
+    non-square scans, NaN on pixels with no energy). With those fixes the two agree to about 1e-6 on the sample
+    scan and on a non-square crop of it.
 * Default fitting-time frequency range changed from 0.25-4.0 THz to 0.15-5.0 THz to match the GUI tool's defaults.
 * Dropped the `scan_type` ('reflectance'/'transmission') Gaussian flip — the GUI tool no longer distinguishes these.
 * Removed the old discrete-filter functions (`create_filters`, `load_knife_edge_meas`, `fit_mean_beam`,

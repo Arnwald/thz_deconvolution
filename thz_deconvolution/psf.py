@@ -32,7 +32,9 @@ def create_psf_2d(psf_x, psf_y, x, y, dx, dy):
     independent of the input arrays' own sampling.
 
     The PSF is indexed `[x, y]`, like a scan of shape `(nx, ny, n_time)` and
-    like thz-image-explorer's `create_psf_2d`: axis 0 follows `psf_x`.
+    like thz-image-explorer's `create_psf_2d`: axis 0 follows `psf_x`. It is
+    centred on its middle pixel and spans ±floor(max(x)) mm along x (likewise
+    y), whatever the pitch; the deconvolution convolves the image with it.
     """
     x = np.array(x, dtype=np.float64)
     y = np.array(y, dtype=np.float64)
@@ -64,8 +66,12 @@ def create_psf_2d(psf_x, psf_y, x, y, dx, dy):
         psf_y = np.append(psf_y, 0.0)
         psf_y = np.append(0.0, psf_y)
 
-    xx = np.arange(-x_max, x_max + dx, dx)
-    yy = np.arange(-y_max, y_max + dy, dy)
+    # The grid spans ±x_max mm (and ±y_max mm) at the pitch, centred on 0: k·dx for
+    # |k| ≤ x_max / dx (the margin keeps e.g. 3 mm / 0.1 mm from rounding down to 29).
+    n_x = math.floor(x_max / dx + 1e-3)
+    n_y = math.floor(y_max / dy + 1e-3)
+    xx = np.arange(-n_x, n_x + 1) * dx
+    yy = np.arange(-n_y, n_y + 1) * dy
     X, Y = np.meshgrid(xx, yy, indexing="ij")
 
     psfx = interpolate.interp1d(x, psf_x, kind='slinear', fill_value='extrapolate')

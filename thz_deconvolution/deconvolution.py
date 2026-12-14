@@ -21,7 +21,7 @@ __all__ = ["Deconvolution"]
 _MIN_IMAGE_SIZE = 16
 # Part of every cache key, so results computed by an earlier version of the
 # algorithm are not served again.
-_CACHE_VERSION = 2
+_CACHE_VERSION = 3
 
 
 def _gains(deconvolved, filtered):
